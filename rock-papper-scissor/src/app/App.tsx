@@ -13,16 +13,15 @@ function App() {
   const [state, dispatch] = useReducer(gameReducer, initialState);
 
   const voice = useVoiceStart(() => {
-    if (state.currentState === 'idle' || state.currentState === 'cameraReady' || state.currentState === 'waitingForStart') {
+    if (state.currentState === 'idle') {
+      dispatch({ type: 'INITIALIZE_CAMERA' });
+      return;
+    }
+
+    if (state.currentState === 'cameraReady' || state.currentState === 'waitingForStart') {
       dispatch({ type: 'START_MATCH' });
     }
   });
-
-  useEffect(() => {
-    if (state.currentState === 'cameraSetup') {
-      dispatch({ type: 'CAMERA_SETUP_SUCCESS' });
-    }
-  }, [state.currentState]);
 
   useEffect(() => {
     if (state.currentState === 'matchIntro') {
@@ -49,15 +48,6 @@ function App() {
       const timer = window.setTimeout(() => {
         dispatch({ type: 'START_CAPTURE' });
       }, 1400);
-      return () => window.clearTimeout(timer);
-    }
-  }, [state.currentState]);
-
-  useEffect(() => {
-    if (state.currentState === 'capture') {
-      const timer = window.setTimeout(() => {
-        dispatch({ type: 'CAPTURE_PLAYER_MOVE', payload: { move: 'rock' } });
-      }, 300);
       return () => window.clearTimeout(timer);
     }
   }, [state.currentState]);
@@ -91,16 +81,14 @@ function App() {
   }, [voice.isListening]);
 
   const handleStartMatch = () => {
-    dispatch({ type: 'INITIALIZE_CAMERA' });
-    window.setTimeout(() => {
-      dispatch({ type: 'CAMERA_SETUP_SUCCESS' });
-      window.setTimeout(() => {
-        dispatch({ type: 'SET_HAND_DETECTION', payload: { hasHand: true } });
-        window.setTimeout(() => {
-          dispatch({ type: 'START_MATCH' });
-        }, 300);
-      }, 400);
-    }, 300);
+    if (state.currentState === 'idle') {
+      dispatch({ type: 'INITIALIZE_CAMERA' });
+      return;
+    }
+
+    if (state.currentState === 'cameraReady' || state.currentState === 'waitingForStart') {
+      dispatch({ type: 'START_MATCH' });
+    }
   };
 
   const handlePlayAgain = () => {
@@ -110,15 +98,17 @@ function App() {
     }, 200);
   };
 
+  const handleCameraReady = () => {
+    dispatch({ type: 'CAMERA_SETUP_SUCCESS' });
+  };
+
+  const handleHandDetection = (hasHand: boolean) => {
+    dispatch({ type: 'SET_HAND_DETECTION', payload: { hasHand } });
+  };
+
   const handleCaptureMove = (move: 'rock' | 'paper' | 'scissors' | null) => {
     dispatch({ type: 'CAPTURE_PLAYER_MOVE', payload: { move } });
   };
-
-  const handlePhaseAdvance = () => {
-    dispatch({ type: 'RESOLVE_ROUND' });
-  };
-
-  const handleSetError = () => undefined;
 
   if (state.currentState === 'reward') {
     return <PlayerWinScreen onPlayAgain={handlePlayAgain} />;
@@ -141,9 +131,9 @@ function App() {
       state={state}
       onStartMatch={handleStartMatch}
       onPlayAgain={handlePlayAgain}
+      onCameraReady={handleCameraReady}
+      onHandDetection={handleHandDetection}
       onCaptureMove={handleCaptureMove}
-      onPhaseAdvance={handlePhaseAdvance}
-      onSetError={handleSetError}
     />
   );
 }

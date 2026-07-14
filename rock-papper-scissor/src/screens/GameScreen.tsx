@@ -5,24 +5,49 @@ import { CountdownOverlay } from '../components/CountdownOverlay';
 import { DetectionPrompt } from '../components/DetectionPrompt';
 import { MoveReveal } from '../components/MoveReveal';
 import { ScoreHUD } from '../components/ScoreHUD';
+import { useCamera } from '../camera/useCamera';
+import { gestureConfig } from '../gesture/gestureConfig';
+import { useGestureDetection } from '../gesture/useGestureDetection';
 import type { GameState, Move } from '../game/gameTypes';
+import type { GestureType } from '../gesture/gestureTypes';
 import { AudioManager } from '../audio/AudioManager';
 
 interface GameScreenProps {
   state: GameState;
   onStartMatch: () => void;
   onPlayAgain: () => void;
+  onCameraReady: () => void;
+  onHandDetection: (hasHand: boolean) => void;
   onCaptureMove: (move: Move | null) => void;
-  onPhaseAdvance: () => void;
-  onSetError: (message: string) => void;
 }
 
-export const GameScreen: FC<GameScreenProps> = ({ state, onStartMatch, onPlayAgain, onCaptureMove, onPhaseAdvance, onSetError }) => {
+const formatGesture = (gesture: GestureType): string | null => {
+  if (gesture === 'unknown') {
+    return null;
+  }
+
+  return gesture.charAt(0).toUpperCase() + gesture.slice(1);
+};
+
+export const GameScreen: FC<GameScreenProps> = ({
+  state,
+  onStartMatch,
+  onPlayAgain,
+  onCameraReady,
+  onHandDetection,
+  onCaptureMove,
+}) => {
   const [countdown, setCountdown] = useState(3);
   const [helpOpen, setHelpOpen] = useState(false);
-  const [cameraStatus, setCameraStatus] = useState('Camera ready');
+  const [cameraStatus, setCameraStatus] = useState('Starting camera');
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const audioManagerRef = useRef<AudioManager | null>(null);
+  const stableGestureRef = useRef<GestureType>('unknown');
+  const cameraReadyReportedRef = useRef(false);
+
+  const { isReady: cameraReady, error: cameraError, start: startCamera } = useCamera(videoRef);
+  const gestureEnabled = cameraReady && state.currentState !== 'idle';
+  const { currentGesture, stableGesture, hasHand } = useGestureDetection(videoRef, gestureEnabled);
 
   if (!audioManagerRef.current) {
     audioManagerRef.current = new AudioManager('/');
@@ -31,6 +56,48 @@ export const GameScreen: FC<GameScreenProps> = ({ state, onStartMatch, onPlayAga
   useEffect(() => {
     void audioManagerRef.current?.unlock();
   }, []);
+
+  useEffect(() => {
+    stableGestureRef.current = stableGesture;
+  }, [stableGesture]);
+
+  useEffect(() => {
+    if (state.currentState === 'cameraSetup') {
+      cameraReadyReportedRef.current = false;
+      void startCamera();
+    }
+  }, [state.currentState, startCamera]);
+
+  useEffect(() => {
+    if (cameraReady && state.currentState === 'cameraSetup' && !cameraReadyReportedRef.current) {
+      cameraReadyReportedRef.current = true;
+      onCameraReady();
+    }
+  }, [cameraReady, onCameraReady, state.currentState]);
+
+  useEffect(() => {
+    if (cameraError) {
+      setCameraStatus(cameraError);
+    }
+  }, [cameraError]);
+
+  useEffect(() => {
+    if (cameraReady) {
+      onHandDetection(hasHand);
+    }
+  }, [cameraReady, hasHand, onHandDetection]);
+
+  useEffect(() => {
+    if (state.currentState === 'capture') {
+      const timer = window.setTimeout(() => {
+        const detected = stableGestureRef.current;
+        const move: Move | null = detected === 'rock' || detected === 'paper' || detected === 'scissors' ? detected : null;
+        onCaptureMove(move);
+      }, gestureConfig.captureDelayMs);
+
+      return () => window.clearTimeout(timer);
+    }
+  }, [onCaptureMove, state.currentState]);
 
   useEffect(() => {
     if (state.currentState === 'matchIntro') {
@@ -61,17 +128,27 @@ export const GameScreen: FC<GameScreenProps> = ({ state, onStartMatch, onPlayAga
   }, [state.currentState]);
 
   useEffect(() => {
-    if (state.currentState === 'reveal') {
-      const label = state.roundResult === 'playerWin' ? 'YOU WIN THIS ROUND!' : state.roundResult === 'buddyWin' ? 'BUDDY WINS THIS ROUND!' : 'IT\'S A DRAW!';
-      onSetError(label);
+    if (!cameraReady) {
+      return;
     }
-  }, [onSetError, state.currentState, state.roundResult]);
 
-  useEffect(() => {
-    if (state.currentState === 'cameraReady' || state.currentState === 'waitingForStart') {
+    if (!hasHand) {
       setCameraStatus('Show your hand');
+      return;
     }
-  }, [state.currentState]);
+
+    if (state.currentState === 'capture') {
+      setCameraStatus('Capturing your move');
+      return;
+    }
+
+    if (state.currentState === 'countdown' || state.currentState === 'roundReady') {
+      setCameraStatus('Hold your move');
+      return;
+    }
+
+    setCameraStatus('Hand detected');
+  }, [cameraReady, hasHand, state.currentState]);
 
   const statusMessage = useMemo(() => {
     switch (state.currentState) {
@@ -102,10 +179,17 @@ export const GameScreen: FC<GameScreenProps> = ({ state, onStartMatch, onPlayAga
     }
   }, [state.currentState]);
 
-  const handleGestureSelection = (move: Move) => {
-    onCaptureMove(move);
-    window.setTimeout(() => onPhaseAdvance(), 250);
-  };
+  const liveGestureLabel = useMemo(() => {
+    if (!hasHand) {
+      return null;
+    }
+
+    if (state.currentState === 'countdown' || state.currentState === 'roundReady' || state.currentState === 'capture') {
+      return formatGesture(currentGesture) ?? formatGesture(stableGesture);
+    }
+
+    return formatGesture(currentGesture);
+  }, [currentGesture, hasHand, stableGesture, state.currentState]);
 
   const handleStart = () => {
     if (state.currentState === 'idle' || state.currentState === 'cameraReady' || state.currentState === 'waitingForStart') {
@@ -127,18 +211,13 @@ export const GameScreen: FC<GameScreenProps> = ({ state, onStartMatch, onPlayAga
         <div className="relative overflow-hidden rounded-[2rem] border border-white/40 bg-gradient-to-br from-brand-green/10 via-white to-citrus-orange/15 p-3 shadow-2xl md:p-4">
           <CameraView videoRef={videoRef} status={cameraStatus} isActive={state.currentState !== 'idle'} />
           <CountdownOverlay value={countdown} visible={state.currentState === 'countdown'} />
-          <MoveReveal playerMove={state.playerMove} buddyMove={state.buddyMove} resultLabel={state.roundResult === 'playerWin' ? 'YOU WIN THIS ROUND!' : state.roundResult === 'buddyWin' ? 'BUDDY WINS THIS ROUND!' : state.roundResult === 'draw' ? 'IT\'S A DRAW!' : null} />
+          <MoveReveal playerMove={state.playerMove} buddyMove={state.buddyMove} resultLabel={state.roundResult === 'playerWin' ? 'YOU WIN THIS ROUND!' : state.roundResult === 'buddyWin' ? 'BUDDY WINS THIS ROUND!' : state.roundResult === 'draw' ? "IT'S A DRAW!" : null} />
           <div className="absolute left-4 top-4 max-w-[16rem] rounded-2xl border border-white/40 bg-black/45 p-3 text-sm text-white shadow-lg backdrop-blur">
             <div className="font-black uppercase tracking-[0.2em]">Buddy</div>
             <div className="mt-1 text-sm">{statusMessage}</div>
           </div>
-          <div className="absolute bottom-4 right-4 z-30 flex max-w-[14rem] flex-col gap-2 rounded-2xl border border-white/40 bg-black/50 p-3 text-sm text-white shadow-lg backdrop-blur">
-            <DetectionPrompt message={statusMessage} />
-            <div className="flex gap-2">
-              <button type="button" onClick={() => handleGestureSelection('rock')} className="flex-1 rounded-full bg-brand-green px-3 py-2 font-semibold">Rock</button>
-              <button type="button" onClick={() => handleGestureSelection('paper')} className="flex-1 rounded-full bg-citrus-orange px-3 py-2 font-semibold">Paper</button>
-              <button type="button" onClick={() => handleGestureSelection('scissors')} className="flex-1 rounded-full bg-slate-700 px-3 py-2 font-semibold">Scissors</button>
-            </div>
+          <div className="absolute bottom-4 right-4 z-30 max-w-[14rem]">
+            <DetectionPrompt message={statusMessage} gesture={liveGestureLabel} />
           </div>
         </div>
         {helpOpen ? (
@@ -149,6 +228,7 @@ export const GameScreen: FC<GameScreenProps> = ({ state, onStartMatch, onPlayAga
               <li>• Rock: closed fist.</li>
               <li>• Paper: open palm.</li>
               <li>• Scissors: index and middle fingers extended.</li>
+              <li>• Hold your gesture in front of the camera when the countdown ends.</li>
               <li>• Supported voice phrases: Start the game, Start game, Let’s play.</li>
               <li>• Manual Start Game is always available.</li>
             </ul>
